@@ -2,8 +2,7 @@
 //! minified form ([`JtdMin`]), with their type keywords.
 //!
 //! These mirror `IJtd`/`IJtdMin` from `@azerothian/jtd-types`. Field order
-//! in each struct is the order the keys are written in, chosen so the JSON
-//! matches the TypeScript library's output key for key.
+//! in each struct is the order the keys are written in.
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -153,6 +152,15 @@ pub struct JtdMetadata {
     /// `true` on fields of the GraphQL `ID` scalar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<bool>,
+    /// `true` on interface definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<bool>,
+    /// `true` on union definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub union: Option<bool>,
+    /// On interface definitions: the object types that implement it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implementations: Option<Vec<String>>,
     /// Anything else, for example keys added by a scalar post-processor.
     #[serde(flatten)]
     pub extra: IndexMap<String, Value>,
@@ -189,10 +197,10 @@ pub struct Jtd {
     /// `values`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<Box<Jtd>>,
-    /// `discriminator`
+    /// `discriminator`: `__typename` on union definitions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discriminator: Option<String>,
-    /// `mapping`
+    /// `mapping`: a union's member types, each as a `ref`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mapping: Option<JtdDict>,
     /// `arguments`: a field's GraphQL arguments (not part of RFC 8927).
@@ -200,7 +208,7 @@ pub struct Jtd {
     pub arguments: Option<JtdDict>,
 }
 
-/// The root metadata: the names of the query and mutation root types.
+/// The root metadata: the names of the root operation types.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RootMetadata {
     /// Name of the mutation root type, if any.
@@ -209,6 +217,9 @@ pub struct RootMetadata {
     /// Name of the query root type, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
+    /// Name of the subscription root type, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription: Option<String>,
     /// Anything else.
     #[serde(flatten)]
     pub extra: IndexMap<String, Value>,
@@ -220,7 +231,8 @@ pub struct RootMetadata {
 pub struct JtdRoot {
     /// Root type names.
     pub metadata: RootMetadata,
-    /// Every non-root object, input object and enum, by name.
+    /// Every non-root object, input object, interface, union and enum, by
+    /// name.
     pub definitions: JtdDict,
     /// The root types (query, mutation, subscription), by name.
     pub optional_properties: JtdDict,
@@ -238,6 +250,15 @@ pub struct JtdMinMetadata {
     /// `id`: `true` on fields of the GraphQL `ID` scalar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<bool>,
+    /// `if`: `true` on interface definitions.
+    #[serde(rename = "if", default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<bool>,
+    /// `un`: `true` on union definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub un: Option<bool>,
+    /// `im`: on interface definitions, the object types that implement it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub im: Option<Vec<String>>,
     /// Anything else, for example keys added by a scalar post-processor.
     #[serde(flatten)]
     pub extra: IndexMap<String, Value>,
@@ -258,12 +279,7 @@ pub struct JtdMin {
     /// `md`: metadata.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub md: Option<JtdMinMetadata>,
-    /// `enum`: enum values. (The TypeScript types call this `em`, but the
-    /// generator writes `enum`; this crate writes `enum` too.)
-    #[serde(rename = "enum", default, skip_serializing_if = "Option::is_none")]
-    pub enum_: Option<Vec<String>>,
-    /// `em`: enum values, as named in the TypeScript types. Never written by
-    /// the generator.
+    /// `em`: enum values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub em: Option<Vec<String>>,
     /// `p`: properties.
@@ -275,10 +291,10 @@ pub struct JtdMin {
     /// `v`: values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v: Option<Box<JtdMin>>,
-    /// `d`: discriminator.
+    /// `d`: discriminator (`__typename` on union definitions).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub d: Option<String>,
-    /// `mp`: mapping.
+    /// `mp`: mapping (a union's member types, each as a `ref`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mp: Option<JtdMinDict>,
     /// `args`: a field's GraphQL arguments.
@@ -291,7 +307,8 @@ pub struct JtdMin {
 pub struct JtdMinRoot {
     /// `md`: root type names.
     pub md: RootMetadata,
-    /// `def`: every non-root object, input object and enum, by name.
+    /// `def`: every non-root object, input object, interface, union and
+    /// enum, by name.
     pub def: JtdMinDict,
     /// `p`: the root types, by name.
     pub p: JtdMinDict,

@@ -115,3 +115,90 @@ fn required_input() {
     );
     assert!(root.metadata.query.is_none());
 }
+
+fn json(def: &Jtd) -> String {
+    serde_json::to_string(def).unwrap()
+}
+
+const SHAPES: &str = r#"
+    interface Node { id: ID! }
+    type User implements Node { id: ID! friends: [User!]! }
+    type Post implements Node { id: ID! }
+    union SearchResult = User | Post
+    enum Level { LOW HIGH }
+    type Query {
+      tags: [String]
+      required: [String!]!
+      matrix: [[Int!]]!
+      levels: [Level!]
+      node(id: ID!): Node
+      search: [SearchResult!]!
+    }
+    type Subscription { postAdded: Post! }
+"#;
+
+#[test]
+fn lists_keep_their_item_type_at_every_level() {
+    let root = generate_jtd_from_sdl(SHAPES, &JtdOptions::new()).unwrap();
+    let query = &root.optional_properties["Query"];
+    assert_eq!(
+        json(opt(query, "tags")),
+        r#"{"elements":{"type":"string","nullable":true},"nullable":true}"#
+    );
+    assert_eq!(
+        json(req(query, "required")),
+        r#"{"elements":{"type":"string","nullable":false},"nullable":false}"#
+    );
+    assert_eq!(
+        json(req(query, "matrix")),
+        r#"{"elements":{"elements":{"type":"int32","nullable":false},"nullable":true},"nullable":false}"#
+    );
+    assert_eq!(
+        json(opt(query, "levels")),
+        r#"{"elements":{"ref":"Level","nullable":false},"nullable":true}"#
+    );
+}
+
+#[test]
+fn interfaces_and_unions_are_refs_with_definitions() {
+    let root = generate_jtd_from_sdl(SHAPES, &JtdOptions::new()).unwrap();
+    let query = &root.optional_properties["Query"];
+    assert_eq!(opt(query, "node").ref_.as_deref(), Some("Node"));
+    assert_eq!(
+        req(query, "search")
+            .elements
+            .as_ref()
+            .unwrap()
+            .ref_
+            .as_deref(),
+        Some("SearchResult")
+    );
+    assert_eq!(
+        json(&root.definitions["Node"]),
+        r#"{"metadata":{"name":"Node","interface":true,"implementations":["User","Post"]},"properties":{"id":{"type":"string","metadata":{"id":true},"nullable":false}},"optionalProperties":{}}"#
+    );
+    assert_eq!(
+        json(&root.definitions["SearchResult"]),
+        r#"{"metadata":{"name":"SearchResult","union":true},"discriminator":"__typename","mapping":{"User":{"ref":"User"},"Post":{"ref":"Post"}}}"#
+    );
+}
+
+#[test]
+fn custom_scalar_resolver_sees_the_named_type_inside_lists() {
+    let sdl = "scalar Date type Query { dates: [[Date!]] }";
+    let options = JtdOptions::new().custom_scalar_resolver(|_, ty, _| {
+        assert_eq!(ty.to_string(), "Date");
+        Some(JtdType::Timestamp)
+    });
+    let root = generate_jtd_from_sdl(sdl, &options).unwrap();
+    let dates = opt(&root.optional_properties["Query"], "dates");
+    let item = dates.elements.as_ref().unwrap().elements.as_ref().unwrap();
+    assert_eq!(item.type_, Some(JtdType::Timestamp));
+}
+
+#[test]
+fn root_metadata_names_subscription() {
+    let root = generate_jtd_from_sdl(SHAPES, &JtdOptions::new()).unwrap();
+    assert_eq!(root.metadata.subscription.as_deref(), Some("Subscription"));
+    assert!(root.optional_properties.contains_key("Subscription"));
+}

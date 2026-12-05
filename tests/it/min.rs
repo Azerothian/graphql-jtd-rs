@@ -94,3 +94,64 @@ fn required_input() {
     let root = gen("required_input");
     assert_eq!(p(&root.def["ChildInput"], "parentId").rq, Some(true));
 }
+
+fn json(def: &JtdMin) -> String {
+    serde_json::to_string(def).unwrap()
+}
+
+const SHAPES: &str = r#"
+    interface Node { id: ID! }
+    type User implements Node { id: ID! }
+    union SearchResult = User
+    enum Level { LOW HIGH }
+    type Query {
+      tags: [String]
+      matrix: [[Int!]]!
+      node: Node
+      search: SearchResult
+      level: Level
+    }
+    type Subscription { userAdded: User! }
+"#;
+
+#[test]
+fn lists_keep_their_item_type_at_every_level() {
+    let root = generate_jtd_min_from_sdl(SHAPES, &JtdMinOptions::new()).unwrap();
+    let query = &root.p["Query"];
+    assert_eq!(json(p(query, "tags")), r#"{"el":{"t":"st"}}"#);
+    assert_eq!(
+        json(p(query, "matrix")),
+        r#"{"el":{"el":{"t":"i32","rq":true}},"rq":true}"#
+    );
+}
+
+#[test]
+fn interfaces_and_unions_are_refs_with_definitions() {
+    let root = generate_jtd_min_from_sdl(SHAPES, &JtdMinOptions::new()).unwrap();
+    let query = &root.p["Query"];
+    assert_eq!(p(query, "node").ref_.as_deref(), Some("Node"));
+    assert_eq!(p(query, "search").ref_.as_deref(), Some("SearchResult"));
+    assert_eq!(
+        json(&root.def["Node"]),
+        r#"{"md":{"n":"Node","if":true,"im":["User"]},"p":{"id":{"t":"st","md":{"id":true},"rq":true}}}"#
+    );
+    assert_eq!(
+        json(&root.def["SearchResult"]),
+        r#"{"md":{"n":"SearchResult","un":true},"d":"__typename","mp":{"User":{"ref":"User"}}}"#
+    );
+}
+
+#[test]
+fn enum_values_are_written_as_em() {
+    let root = generate_jtd_min_from_sdl(SHAPES, &JtdMinOptions::new()).unwrap();
+    assert_eq!(
+        json(&root.def["Level"]),
+        r#"{"md":{"n":"Level"},"em":["LOW","HIGH"]}"#
+    );
+}
+
+#[test]
+fn root_metadata_names_subscription() {
+    let root = generate_jtd_min_from_sdl(SHAPES, &JtdMinOptions::new()).unwrap();
+    assert_eq!(root.md.subscription.as_deref(), Some("Subscription"));
+}

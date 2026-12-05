@@ -1,14 +1,76 @@
-//! The minified form: `t`, `rq`, `p`, `def` (the TypeScript `min.ts`).
+//! The minified form: `t`, `rq`, `p`, `def`.
 
 use apollo_compiler::schema::{ExtendedType, InputValueDefinition, Type};
 use apollo_compiler::{Node, Schema};
 
 use crate::context::{
-    is_root, root_names, schema_types, unwrap, CurrentObject, ObjectKind, Target,
+    implementations, is_root, object_kind, root_names, schema_types, target, union_members,
+    CurrentObject, Target,
 };
 use crate::{
     JtdMin, JtdMinDict, JtdMinMetadata, JtdMinOptions, JtdMinRoot, JtdMinType, RootMetadata,
 };
+
+/// The definition of a field's innermost named type.
+fn named_def(
+    field_type: &Type,
+    name: &str,
+    current: &CurrentObject<'_>,
+    options: &JtdMinOptions<'_>,
+) -> JtdMin {
+    let named = Type::Named(field_type.inner_named_type().clone());
+    match target(current.schema, field_type) {
+        Target::Scalar(scalar) => match scalar.as_str() {
+            "Int" => leaf(JtdMinType::Int32),
+            "ID" => JtdMin {
+                t: Some(JtdMinType::String),
+                md: Some(JtdMinMetadata {
+                    id: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            "String" => leaf(JtdMinType::String),
+            "Float" => leaf(JtdMinType::Float32),
+            "Boolean" => leaf(JtdMinType::Boolean),
+            _ => match options
+                .custom_scalar_resolver
+                .as_ref()
+                .and_then(|f| f(name, &named, current))
+            {
+                Some(t) => leaf(t),
+                None => {
+                    tracing::error!(target: "graphql_jtd", "no scalar type found for {scalar}");
+                    leaf(JtdMinType::Unknown)
+                }
+            },
+        },
+        Target::Ref(r) => JtdMin {
+            ref_: Some(r),
+            ..Default::default()
+        },
+        Target::Unknown => {
+            tracing::error!(target: "graphql_jtd", "unknown gql type {named}");
+            leaf(JtdMinType::Unknown)
+        }
+    }
+}
+
+/// Wraps the named type's definition in `el` for each list level, with
+/// `rq` at every non-null level.
+fn wrap(ty: &Type, named: &JtdMin) -> JtdMin {
+    let mut def = match ty {
+        Type::Named(_) | Type::NonNullNamed(_) => named.clone(),
+        Type::List(item) | Type::NonNullList(item) => JtdMin {
+            el: Some(Box::new(wrap(item, named))),
+            ..Default::default()
+        },
+    };
+    if ty.is_non_null() {
+        def.rq = Some(true);
+    }
+    def
+}
 
 fn create_type(
     field_type: &Type,
@@ -16,59 +78,12 @@ fn create_type(
     current: &CurrentObject<'_>,
     options: &JtdMinOptions<'_>,
 ) -> JtdMin {
-    let u = unwrap(current.schema, field_type);
-    let mut is_scalar = false;
-    let mut type_def = match &u.target {
-        Target::Scalar(scalar) => {
-            is_scalar = true;
-            match scalar.as_str() {
-                "Int" => leaf(JtdMinType::Int32),
-                "ID" => JtdMin {
-                    t: Some(JtdMinType::String),
-                    md: Some(JtdMinMetadata {
-                        id: Some(true),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                "String" => leaf(JtdMinType::String),
-                "Float" => leaf(JtdMinType::Float32),
-                "Boolean" => leaf(JtdMinType::Boolean),
-                _ => {
-                    let custom = options
-                        .custom_scalar_resolver
-                        .as_ref()
-                        .and_then(|f| f(name, &u.inner, current));
-                    match custom {
-                        Some(t) => leaf(t),
-                        None => {
-                            tracing::error!(target: "graphql_jtd", "no scalar type found for {}", u.inner);
-                            leaf(JtdMinType::Unknown)
-                        }
-                    }
-                }
-            }
-        }
-        Target::Ref(r) => JtdMin {
-            ref_: Some(r.clone()),
-            ..Default::default()
-        },
-        Target::Unknown => {
-            tracing::error!(target: "graphql_jtd", "unknown gql type {}", u.inner);
-            JtdMin::default()
-        }
-    };
-    if u.is_list {
-        type_def = JtdMin {
-            el: Some(Box::new(type_def)),
-            ..Default::default()
-        };
-    }
-    if u.required {
-        type_def.rq = Some(true);
-    }
+    let named = named_def(field_type, name, current, options);
+    let mut type_def = wrap(field_type, &named);
     if let Some(post) = &options.scalar_post_processor {
-        if let Some(replacement) = post(&mut type_def, name, &u.inner, current, is_scalar) {
+        let inner = Type::Named(field_type.inner_named_type().clone());
+        let is_scalar = matches!(target(current.schema, field_type), Target::Scalar(_));
+        if let Some(replacement) = post(&mut type_def, name, &inner, current, is_scalar) {
             type_def = replacement;
         }
     }
@@ -103,45 +118,47 @@ pub fn create_arguments(
     )
 }
 
+/// Maps an object, input object or interface to a properties form.
 fn object_mapper(
     name: &str,
     ty: &ExtendedType,
     schema: &Schema,
     options: &JtdMinOptions<'_>,
 ) -> JtdMin {
-    let kind = match ty {
-        ExtendedType::InputObject(_) => ObjectKind::InputObject,
-        _ => ObjectKind::Object,
-    };
     let current = CurrentObject {
-        kind,
+        kind: object_kind(ty),
         name,
         definition: ty,
         schema,
     };
     let mut props = JtdMinDict::new();
-    match ty {
-        ExtendedType::Object(obj) => {
-            for (field_name, field) in &obj.fields {
-                let mut type_def = create_type(&field.ty, field_name, &current, options);
-                type_def.args = create_arguments(&field.arguments, &current, options);
-                props.insert(field_name.to_string(), type_def);
-            }
+    let fields = match ty {
+        ExtendedType::Object(obj) => Some(&obj.fields),
+        ExtendedType::Interface(i) => Some(&i.fields),
+        _ => None,
+    };
+    if let Some(fields) = fields {
+        for (field_name, field) in fields {
+            let mut type_def = create_type(&field.ty, field_name, &current, options);
+            type_def.args = create_arguments(&field.arguments, &current, options);
+            props.insert(field_name.to_string(), type_def);
         }
-        ExtendedType::InputObject(obj) => {
-            for (field_name, field) in &obj.fields {
-                props.insert(
-                    field_name.to_string(),
-                    create_type(&field.ty, field_name, &current, options),
-                );
-            }
-        }
-        _ => {}
     }
+    if let ExtendedType::InputObject(obj) = ty {
+        for (field_name, field) in &obj.fields {
+            props.insert(
+                field_name.to_string(),
+                create_type(&field.ty, field_name, &current, options),
+            );
+        }
+    }
+    let is_interface = matches!(ty, ExtendedType::Interface(_));
     JtdMin {
         md: Some(JtdMinMetadata {
             n: Some(name.to_owned()),
             re: is_root(schema, name).then_some(true),
+            interface: is_interface.then_some(true),
+            im: is_interface.then(|| implementations(schema, name)),
             ..Default::default()
         }),
         p: Some(props),
@@ -149,13 +166,45 @@ fn object_mapper(
     }
 }
 
-/// Maps every input object, then every object, then every enum in the
-/// schema, skipping introspection types (`createTypes`).
+fn union_mapper(name: &str, ty: &ExtendedType) -> JtdMin {
+    JtdMin {
+        md: Some(JtdMinMetadata {
+            n: Some(name.to_owned()),
+            un: Some(true),
+            ..Default::default()
+        }),
+        d: Some("__typename".to_owned()),
+        mp: Some(
+            union_members(ty)
+                .into_iter()
+                .map(|m| {
+                    let def = JtdMin {
+                        ref_: Some(m.clone()),
+                        ..Default::default()
+                    };
+                    (m, def)
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    }
+}
+
+/// Maps every input object, object, interface, union and enum in the
+/// schema, in that order, skipping introspection types (`createTypes`).
 pub fn create_types(schema: &Schema, options: &JtdMinOptions<'_>) -> Vec<JtdMin> {
     let types = schema_types(schema);
     let mut out = Vec::new();
-    for (name, ty) in types.inputs.iter().chain(&types.objects) {
+    for (name, ty) in types
+        .inputs
+        .iter()
+        .chain(&types.objects)
+        .chain(&types.interfaces)
+    {
         out.push(object_mapper(name, ty, schema, options));
+    }
+    for (name, ty) in &types.unions {
+        out.push(union_mapper(name, ty));
     }
     for (name, ty) in &types.enums {
         let ExtendedType::Enum(e) = ty else { continue };
@@ -164,7 +213,7 @@ pub fn create_types(schema: &Schema, options: &JtdMinOptions<'_>) -> Vec<JtdMin>
                 n: Some((*name).to_owned()),
                 ..Default::default()
             }),
-            enum_: Some(e.values.keys().map(|v| v.to_string()).collect()),
+            em: Some(e.values.keys().map(|v| v.to_string()).collect()),
             ..Default::default()
         });
     }

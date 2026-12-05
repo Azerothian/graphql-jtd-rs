@@ -1,7 +1,7 @@
 #![allow(missing_docs)]
 
-mod conformance;
 mod full;
+mod golden;
 mod min;
 
 pub fn fixture(name: &str) -> String {

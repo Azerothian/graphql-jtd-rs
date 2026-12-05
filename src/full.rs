@@ -1,13 +1,73 @@
 //! The full form: `type`, `nullable`, `properties`/`optionalProperties`,
-//! `definitions` (the TypeScript `index.ts`).
+//! `definitions`.
 
 use apollo_compiler::schema::{ExtendedType, InputValueDefinition, Type};
 use apollo_compiler::{Node, Schema};
 
 use crate::context::{
-    is_root, root_names, schema_types, unwrap, CurrentObject, ObjectKind, Target,
+    implementations, is_root, object_kind, root_names, schema_types, target, union_members,
+    CurrentObject, Target,
 };
 use crate::{Jtd, JtdDict, JtdMetadata, JtdOptions, JtdRoot, JtdType, RootMetadata};
+
+/// The definition of a field's innermost named type.
+fn named_def(
+    field_type: &Type,
+    name: &str,
+    current: &CurrentObject<'_>,
+    options: &JtdOptions<'_>,
+) -> Jtd {
+    let named = Type::Named(field_type.inner_named_type().clone());
+    match target(current.schema, field_type) {
+        Target::Scalar(scalar) => match scalar.as_str() {
+            "Int" => leaf(JtdType::Int32),
+            "ID" => Jtd {
+                type_: Some(JtdType::String),
+                metadata: Some(JtdMetadata {
+                    id: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            "String" => leaf(JtdType::String),
+            "Float" => leaf(JtdType::Float32),
+            "Boolean" => leaf(JtdType::Boolean),
+            _ => match options
+                .custom_scalar_resolver
+                .as_ref()
+                .and_then(|f| f(name, &named, current))
+            {
+                Some(t) => leaf(t),
+                None => {
+                    tracing::error!(target: "graphql_jtd", "no scalar type found for {scalar}");
+                    leaf(JtdType::Unknown)
+                }
+            },
+        },
+        Target::Ref(r) => Jtd {
+            ref_: Some(r),
+            ..Default::default()
+        },
+        Target::Unknown => {
+            tracing::error!(target: "graphql_jtd", "unknown gql type {named}");
+            leaf(JtdType::Unknown)
+        }
+    }
+}
+
+/// Wraps the named type's definition in `elements` for each list level,
+/// with `nullable` at every level.
+fn wrap(ty: &Type, named: &Jtd) -> Jtd {
+    let mut def = match ty {
+        Type::Named(_) | Type::NonNullNamed(_) => named.clone(),
+        Type::List(item) | Type::NonNullList(item) => Jtd {
+            elements: Some(Box::new(wrap(item, named))),
+            ..Default::default()
+        },
+    };
+    def.nullable = Some(!ty.is_non_null());
+    def
+}
 
 fn create_type(
     field_type: &Type,
@@ -15,57 +75,12 @@ fn create_type(
     current: &CurrentObject<'_>,
     options: &JtdOptions<'_>,
 ) -> Jtd {
-    let u = unwrap(current.schema, field_type);
-    let mut is_scalar = false;
-    let mut type_def = match &u.target {
-        Target::Scalar(scalar) => {
-            is_scalar = true;
-            match scalar.as_str() {
-                "Int" => leaf(JtdType::Int32),
-                "ID" => Jtd {
-                    type_: Some(JtdType::String),
-                    metadata: Some(JtdMetadata {
-                        id: Some(true),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-                "String" => leaf(JtdType::String),
-                "Float" => leaf(JtdType::Float32),
-                "Boolean" => leaf(JtdType::Boolean),
-                _ => {
-                    let custom = options
-                        .custom_scalar_resolver
-                        .as_ref()
-                        .and_then(|f| f(name, &u.inner, current));
-                    match custom {
-                        Some(t) => leaf(t),
-                        None => {
-                            tracing::error!(target: "graphql_jtd", "no scalar type found for {}", u.inner);
-                            leaf(JtdType::Unknown)
-                        }
-                    }
-                }
-            }
-        }
-        Target::Ref(r) => Jtd {
-            ref_: Some(r.clone()),
-            ..Default::default()
-        },
-        Target::Unknown => {
-            tracing::error!(target: "graphql_jtd", "unknown gql type {}", u.inner);
-            Jtd::default()
-        }
-    };
-    if u.is_list {
-        type_def = Jtd {
-            elements: Some(Box::new(type_def)),
-            ..Default::default()
-        };
-    }
-    type_def.nullable = Some(!u.required);
+    let named = named_def(field_type, name, current, options);
+    let mut type_def = wrap(field_type, &named);
     if let Some(post) = &options.scalar_post_processor {
-        if let Some(replacement) = post(&mut type_def, name, &u.inner, current, is_scalar) {
+        let inner = Type::Named(field_type.inner_named_type().clone());
+        let is_scalar = matches!(target(current.schema, field_type), Target::Scalar(_));
+        if let Some(replacement) = post(&mut type_def, name, &inner, current, is_scalar) {
             type_def = replacement;
         }
     }
@@ -100,21 +115,21 @@ pub fn create_arguments(
     )
 }
 
+/// Maps an object, input object or interface to a properties form.
 fn object_mapper(name: &str, ty: &ExtendedType, schema: &Schema, options: &JtdOptions<'_>) -> Jtd {
-    let kind = match ty {
-        ExtendedType::InputObject(_) => ObjectKind::InputObject,
-        _ => ObjectKind::Object,
-    };
     let current = CurrentObject {
-        kind,
+        kind: object_kind(ty),
         name,
         definition: ty,
         schema,
     };
+    let is_interface = matches!(ty, ExtendedType::Interface(_));
     let mut out = Jtd {
         metadata: Some(JtdMetadata {
             name: Some(name.to_owned()),
             root_element: is_root(schema, name).then_some(true),
+            interface: is_interface.then_some(true),
+            implementations: is_interface.then(|| implementations(schema, name)),
             ..Default::default()
         }),
         properties: Some(JtdDict::new()),
@@ -130,34 +145,68 @@ fn object_mapper(name: &str, ty: &ExtendedType, schema: &Schema, options: &JtdOp
         dict.get_or_insert_with(JtdDict::new)
             .insert(field_name.to_owned(), type_def);
     };
-    match ty {
-        ExtendedType::Object(obj) => {
-            for (field_name, field) in &obj.fields {
-                let mut type_def = create_type(&field.ty, field_name, &current, options);
-                type_def.arguments = create_arguments(&field.arguments, &current, options);
-                place(field_name, type_def);
-            }
+    let fields = match ty {
+        ExtendedType::Object(obj) => Some(&obj.fields),
+        ExtendedType::Interface(i) => Some(&i.fields),
+        _ => None,
+    };
+    if let Some(fields) = fields {
+        for (field_name, field) in fields {
+            let mut type_def = create_type(&field.ty, field_name, &current, options);
+            type_def.arguments = create_arguments(&field.arguments, &current, options);
+            place(field_name, type_def);
         }
-        ExtendedType::InputObject(obj) => {
-            for (field_name, field) in &obj.fields {
-                place(
-                    field_name,
-                    create_type(&field.ty, field_name, &current, options),
-                );
-            }
+    }
+    if let ExtendedType::InputObject(obj) = ty {
+        for (field_name, field) in &obj.fields {
+            place(
+                field_name,
+                create_type(&field.ty, field_name, &current, options),
+            );
         }
-        _ => {}
     }
     out
 }
 
-/// Maps every input object, then every object, then every enum in the
-/// schema, skipping introspection types (`createTypes`).
+fn union_mapper(name: &str, ty: &ExtendedType) -> Jtd {
+    Jtd {
+        metadata: Some(JtdMetadata {
+            name: Some(name.to_owned()),
+            union: Some(true),
+            ..Default::default()
+        }),
+        discriminator: Some("__typename".to_owned()),
+        mapping: Some(
+            union_members(ty)
+                .into_iter()
+                .map(|m| {
+                    let def = Jtd {
+                        ref_: Some(m.clone()),
+                        ..Default::default()
+                    };
+                    (m, def)
+                })
+                .collect(),
+        ),
+        ..Default::default()
+    }
+}
+
+/// Maps every input object, object, interface, union and enum in the
+/// schema, in that order, skipping introspection types (`createTypes`).
 pub fn create_types(schema: &Schema, options: &JtdOptions<'_>) -> Vec<Jtd> {
     let types = schema_types(schema);
     let mut out = Vec::new();
-    for (name, ty) in types.inputs.iter().chain(&types.objects) {
+    for (name, ty) in types
+        .inputs
+        .iter()
+        .chain(&types.objects)
+        .chain(&types.interfaces)
+    {
         out.push(object_mapper(name, ty, schema, options));
+    }
+    for (name, ty) in &types.unions {
+        out.push(union_mapper(name, ty));
     }
     for (name, ty) in &types.enums {
         let ExtendedType::Enum(e) = ty else { continue };

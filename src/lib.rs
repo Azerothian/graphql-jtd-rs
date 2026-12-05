@@ -1,8 +1,8 @@
 //! Generate [JSON Type Definition](https://www.rfc-editor.org/rfc/rfc8927)
 //! style documents from a GraphQL schema, in a full form and a minified
 //! form. A Rust port of
-//! [`@azerothian/graphql-jtd`](https://github.com/Azerothian/graphql-jtd):
-//! for the same schema and options it produces the same JSON.
+//! [`@azerothian/graphql-jtd`](https://github.com/Azerothian/graphql-jtd)
+//! 4.x: for the same schema and options it produces the same JSON.
 //!
 //! ```
 //! use graphql_jtd::{generate_jtd_from_sdl, JtdOptions, JtdType};
@@ -26,10 +26,14 @@
 //! - `Int` → `int32`, `Float` → `float32`, `String` → `string`,
 //!   `Boolean` → `boolean`, `ID` → `string` with `metadata.id = true`.
 //! - Other scalars go through the custom scalar resolver, else `unknown`.
-//! - Objects, input objects and enums become `ref`s to their definitions.
-//! - A list becomes `elements`. Like the TypeScript library, only one outer
-//!   non-null and one list level are unwrapped: in `[String!]` or `[[Int]]`
-//!   the item type is left empty, as are interface and union fields.
+//! - Objects, input objects, interfaces, unions and enums become `ref`s to
+//!   their definitions.
+//! - Every list level becomes `elements` (`el`), and every level, items
+//!   included, says whether it is nullable (`nullable` / `rq`).
+//! - Interfaces are defined like objects, with `metadata.interface` and
+//!   `metadata.implementations`. Unions are defined with
+//!   `discriminator: "__typename"` and a `mapping` of `ref`s to their
+//!   members.
 //! - Root types go in `optionalProperties` (`p`), everything else in
 //!   `definitions` (`def`).
 //!

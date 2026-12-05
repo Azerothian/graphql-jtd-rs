@@ -1,6 +1,9 @@
-//! The same schemas and options through the TypeScript library
-//! (`tests/fixtures/*.json`, from `scripts/generate-fixtures`) and through
-//! this crate must give the same JSON.
+//! Expected output for the schemas in `tests/fixtures/*.graphql`, kept as
+//! `tests/fixtures/*.json`. After a deliberate output change, rewrite them
+//! with `BLESS=1 cargo test` and review the diff.
+//!
+//! `scripts/check-against-ts/run.sh` checks the TypeScript library
+//! (@azerothian/graphql-jtd 4.x) gives the same JSON for the same cases.
 
 use graphql_jtd::*;
 use serde::Serialize;
@@ -24,21 +27,23 @@ fn min_resolver(
         .then_some(JtdMinType::Timestamp)
 }
 
-/// `exact`: compare the bytes too, not only the JSON value. Off where the
-/// TypeScript post-processor builds metadata in an order a struct can't
-/// follow (`{...metadata, name}` puts `name` after `id`).
-fn check(case: &str, actual: &impl Serialize, exact: bool) {
+fn check(case: &str, actual: &impl Serialize) {
+    let actual = serde_json::to_string(actual).unwrap() + "\n";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(format!("{case}.json"));
+    if std::env::var_os("BLESS").is_some() {
+        std::fs::write(&path, &actual).unwrap();
+        return;
+    }
     let expected = fixture(&format!("{case}.json"));
-    let actual = serde_json::to_string(actual).unwrap();
-    let expected_value: serde_json::Value = serde_json::from_str(&expected).unwrap();
-    let actual_value: serde_json::Value = serde_json::from_str(&actual).unwrap();
-    assert_eq!(actual_value, expected_value, "{case}: JSON differs");
-    if exact {
-        assert_eq!(
-            actual,
-            expected.trim_end(),
-            "{case}: same JSON value, different bytes"
-        );
+    if actual != expected {
+        let pretty = |s: &str| {
+            serde_json::to_string_pretty(&serde_json::from_str::<serde_json::Value>(s).unwrap())
+                .unwrap()
+        };
+        assert_eq!(pretty(&actual), pretty(&expected), "{case}: JSON differs");
+        panic!("{case}: same JSON value, different key order");
     }
 }
 
@@ -49,12 +54,10 @@ fn without_options() {
         check(
             &format!("{name}.full"),
             &generate_jtd_from_schema(&s, &JtdOptions::new()),
-            true,
         );
         check(
             &format!("{name}.min"),
             &generate_jtd_min_from_schema(&s, &JtdMinOptions::new()),
-            true,
         );
     }
 }
@@ -68,12 +71,10 @@ fn custom_scalar_resolver() {
         check(
             &format!("{name}.full.resolver"),
             &generate_jtd_from_schema(&s, &full),
-            true,
         );
         check(
             &format!("{name}.min.resolver"),
             &generate_jtd_min_from_schema(&s, &min),
-            true,
         );
     }
 }
@@ -89,11 +90,7 @@ fn post_processor_changes_in_place() {
         }
         None
     });
-    check(
-        "relay.full.post",
-        &generate_jtd_from_schema(&s, &full),
-        false,
-    );
+    check("relay.full.post", &generate_jtd_from_schema(&s, &full));
     let min = JtdMinOptions::new().scalar_post_processor(|def, name, _, _, _| {
         if name == "parentId" {
             if let Some(md) = &mut def.md {
@@ -102,11 +99,7 @@ fn post_processor_changes_in_place() {
         }
         None
     });
-    check(
-        "relay.min.post",
-        &generate_jtd_min_from_schema(&s, &min),
-        false,
-    );
+    check("relay.min.post", &generate_jtd_min_from_schema(&s, &min));
 }
 
 #[test]
@@ -123,11 +116,7 @@ fn post_processor_replaces() {
             .insert("kind".into(), current.kind.type_tag().into());
         Some(out)
     });
-    check(
-        "edge_cases.full.post",
-        &generate_jtd_from_schema(&s, &full),
-        true,
-    );
+    check("edge_cases.full.post", &generate_jtd_from_schema(&s, &full));
     let min = JtdMinOptions::new().scalar_post_processor(|def, name, _, current, is_scalar| {
         if !(is_scalar && name == "id") {
             return None;
@@ -142,7 +131,6 @@ fn post_processor_replaces() {
     check(
         "edge_cases.min.post",
         &generate_jtd_min_from_schema(&s, &min),
-        true,
     );
 }
 
