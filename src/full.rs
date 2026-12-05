@@ -8,7 +8,9 @@ use crate::context::{
     implementations, is_root, object_kind, root_names, schema_types, target, union_members,
     CurrentObject, Target,
 };
-use crate::{Jtd, JtdDict, JtdMetadata, JtdOptions, JtdRoot, JtdType, RootMetadata};
+use crate::{
+    check_names, Error, Jtd, JtdDict, JtdMetadata, JtdOptions, JtdRoot, JtdType, RootMetadata,
+};
 
 /// The definition of a field's innermost named type.
 fn named_def(
@@ -69,14 +71,19 @@ fn wrap(ty: &Type, named: &Jtd) -> Jtd {
     def
 }
 
+/// Builds a field's or argument's definition: the named type's definition,
+/// wrapped for lists and nullability, with the field's mapped arguments,
+/// then post-processed.
 fn create_type(
     field_type: &Type,
     name: &str,
+    arguments: Option<JtdDict>,
     current: &CurrentObject<'_>,
     options: &JtdOptions<'_>,
 ) -> Jtd {
     let named = named_def(field_type, name, current, options);
     let mut type_def = wrap(field_type, &named);
+    type_def.arguments = arguments;
     if let Some(post) = &options.scalar_post_processor {
         let inner = Type::Named(field_type.inner_named_type().clone());
         let is_scalar = matches!(target(current.schema, field_type), Target::Scalar(_));
@@ -94,7 +101,10 @@ fn leaf(t: JtdType) -> Jtd {
     }
 }
 
-/// Maps a field's arguments; `None` when there are none (`createArguments`).
+/// Maps a field's arguments, each post-processed; `None` when there are
+/// none (`createArguments`). `current` is the object that holds the field;
+/// set its [`CurrentObject::field`] to the field's name so the
+/// post-processor can tell arguments from fields.
 pub fn create_arguments(
     args: &[Node<InputValueDefinition>],
     current: &CurrentObject<'_>,
@@ -108,7 +118,7 @@ pub fn create_arguments(
             .map(|a| {
                 (
                     a.name.to_string(),
-                    create_type(&a.ty, &a.name, current, options),
+                    create_type(&a.ty, &a.name, None, current, options),
                 )
             })
             .collect(),
@@ -122,6 +132,7 @@ fn object_mapper(name: &str, ty: &ExtendedType, schema: &Schema, options: &JtdOp
         name,
         definition: ty,
         schema,
+        field: None,
     };
     let is_interface = matches!(ty, ExtendedType::Interface(_));
     let mut out = Jtd {
@@ -152,8 +163,12 @@ fn object_mapper(name: &str, ty: &ExtendedType, schema: &Schema, options: &JtdOp
     };
     if let Some(fields) = fields {
         for (field_name, field) in fields {
-            let mut type_def = create_type(&field.ty, field_name, &current, options);
-            type_def.arguments = create_arguments(&field.arguments, &current, options);
+            let field_scope = CurrentObject {
+                field: Some(field_name.as_str()),
+                ..current
+            };
+            let arguments = create_arguments(&field.arguments, &field_scope, options);
+            let type_def = create_type(&field.ty, field_name, arguments, &current, options);
             place(field_name, type_def);
         }
     }
@@ -161,7 +176,7 @@ fn object_mapper(name: &str, ty: &ExtendedType, schema: &Schema, options: &JtdOp
         for (field_name, field) in &obj.fields {
             place(
                 field_name,
-                create_type(&field.ty, field_name, &current, options),
+                create_type(&field.ty, field_name, None, &current, options),
             );
         }
     }
@@ -223,8 +238,23 @@ pub fn create_types(schema: &Schema, options: &JtdOptions<'_>) -> Vec<Jtd> {
 }
 
 /// Puts root types in `optionalProperties` and everything else in
-/// `definitions`, keyed by `metadata.name` (`generateJTDFromTypes`).
-pub fn generate_jtd_from_types(types: Vec<Jtd>, metadata: RootMetadata) -> JtdRoot {
+/// `definitions`, keyed by `metadata.name`, in list order
+/// (`generateJTDFromTypes`).
+///
+/// Every definition must have a `metadata.name`, and no two may share one:
+/// otherwise this returns [`Error::Unnamed`] or [`Error::DuplicateName`]
+/// instead of dropping or overwriting a definition.
+pub fn generate_jtd_from_types(types: Vec<Jtd>, metadata: RootMetadata) -> Result<JtdRoot, Error> {
+    check_names(
+        types
+            .iter()
+            .map(|t| t.metadata.as_ref().and_then(|md| md.name.as_deref())),
+    )?;
+    Ok(assemble(types, metadata))
+}
+
+/// Places definitions whose names are known to be present and unique.
+fn assemble(types: Vec<Jtd>, metadata: RootMetadata) -> JtdRoot {
     let mut root = JtdRoot {
         metadata,
         ..Default::default()
@@ -245,5 +275,6 @@ pub fn generate_jtd_from_types(types: Vec<Jtd>, metadata: RootMetadata) -> JtdRo
 
 /// Generates the full-form document for a schema (`generateJDTFromSchema`).
 pub fn generate_jtd_from_schema(schema: &Schema, options: &JtdOptions<'_>) -> JtdRoot {
-    generate_jtd_from_types(create_types(schema, options), root_names(schema))
+    // Type names are unique in a schema, so nothing is dropped or overwritten.
+    assemble(create_types(schema, options), root_names(schema))
 }

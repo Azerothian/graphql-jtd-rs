@@ -6,12 +6,19 @@
 #   scripts/check-against-ts/run.sh [git ref | path to a local checkout]
 #
 # The default is the main branch of github.com/Azerothian/graphql-jtd.
-# Needs git, node and npx. Works in a temporary directory.
+# Needs git, node and npx, and network access (it clones the repository
+# unless given a local checkout, and installs its dependencies with pnpm).
+# Works in a temporary directory. CI does not run it, because of the network
+# install; run it by hand after a change to the mapping.
 #
 # Values are compared, not bytes: in relay.*.post the TypeScript test
 # callback builds metadata with `{...metadata, name}`, which puts `name`
 # after `id`; this crate always writes `name` first.
 set -euo pipefail
+
+for tool in git node npx; do
+  command -v "$tool" >/dev/null || { echo "check-against-ts: needs $tool" >&2; exit 2; }
+done
 
 here=$(cd "$(dirname "$0")" && pwd)
 fixtures=$(cd "$here/../../tests/fixtures" && pwd)
@@ -39,16 +46,23 @@ cp "$fixtures"/*.graphql "$work/out/"
 FIXTURES="$work/out" npx jest -c jest.gen.config.js >/dev/null 2>&1 || {
   FIXTURES="$work/out" npx jest -c jest.gen.config.js; exit 1; }
 
-python3 - "$work/out" "$fixtures" <<'PY'
-import glob, json, os, sys
-out, fixtures = sys.argv[1:]
-bad = 0
-for f in sorted(glob.glob(os.path.join(out, "*.json"))):
-    name = os.path.basename(f)
-    if json.load(open(f)) == json.load(open(os.path.join(fixtures, name))):
-        print(f"same      {name}")
-    else:
-        print(f"DIFFERENT {name}")
-        bad += 1
-sys.exit(1 if bad else 0)
-PY
+node - "$work/out" "$fixtures" <<'JS'
+const fs = require("fs"), path = require("path"), { isDeepStrictEqual } = require("util");
+const [out, fixtures] = process.argv.slice(2);
+const names = fs.readdirSync(out).filter((f) => f.endsWith(".json")).sort();
+if (names.length === 0) {
+  console.log("the TypeScript side wrote nothing");
+  process.exit(1);
+}
+let bad = 0;
+for (const name of names) {
+  const read = (dir) => JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+  if (isDeepStrictEqual(read(out), read(fixtures))) {
+    console.log(`same      ${name}`);
+  } else {
+    console.log(`DIFFERENT ${name}`);
+    bad++;
+  }
+}
+process.exit(bad ? 1 : 0);
+JS

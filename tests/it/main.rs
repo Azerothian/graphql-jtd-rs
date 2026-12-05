@@ -1,5 +1,6 @@
 #![allow(missing_docs)]
 
+mod checks;
 mod full;
 mod golden;
 mod min;

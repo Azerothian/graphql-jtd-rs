@@ -30,6 +30,10 @@ impl ObjectKind {
 
 /// The object, input object or interface whose field (or field argument) is being
 /// mapped (`JtdCurrentObject`).
+///
+/// `field` tells a field from an argument: it is `None` while a field
+/// (object, input object or interface field) is mapped, and names the field
+/// while one of that field's arguments is mapped.
 #[derive(Clone, Copy, Debug)]
 pub struct CurrentObject<'a> {
     /// Object, input object or interface.
@@ -40,6 +44,9 @@ pub struct CurrentObject<'a> {
     pub definition: &'a ExtendedType,
     /// The whole schema, to look up other types.
     pub schema: &'a Schema,
+    /// The field whose argument is being mapped; `None` when the field
+    /// itself is being mapped.
+    pub field: Option<&'a str>,
 }
 
 /// Maps a custom scalar to a type keyword: called with the field (or
@@ -47,11 +54,20 @@ pub struct CurrentObject<'a> {
 /// removed), and the object that holds it. `None` leaves it `unknown`.
 pub type CustomScalarResolver<'a, T> = dyn Fn(&str, &Type, &CurrentObject<'_>) -> Option<T> + 'a;
 
-/// Runs on every field and argument definition after it is built: called
-/// with the definition (which it may change in place), the field name, its
-/// innermost named type, the object that holds it, and whether that type is
-/// a scalar. Returning `Some` replaces
-/// the definition.
+/// Runs once on every field and every field argument, whatever its type
+/// (not only scalars), after its definition is complete: called with the
+/// definition (which it may change in place), the field or argument name,
+/// its innermost named type, the object that holds it (with
+/// [`CurrentObject::field`] set for an argument), and whether that type is
+/// a scalar.
+///
+/// The definition is the outermost level (for a list, the leaf is inside
+/// `elements` / `el`), and for an object or interface field it already
+/// holds the field's mapped arguments (`arguments` / `args`). A field's
+/// arguments are post-processed before the field. Returning `Some` replaces
+/// the whole definition, arguments included; returning `None` keeps it as
+/// changed in place. Either way the result is final: the generator only
+/// reads its `nullable` to place the field (full form).
 pub type ScalarPostProcessor<'a, J> =
     dyn Fn(&mut J, &str, &Type, &CurrentObject<'_>, bool) -> Option<J> + 'a;
 

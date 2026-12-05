@@ -1,6 +1,6 @@
 [package]
 name = "graphql-jtd"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.85"
 description = "Generate JSON Type Definition (RFC 8927) style schemas, full and minified, from a GraphQL schema. A Rust port of @azerothian/graphql-jtd 4.x."

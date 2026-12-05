@@ -101,7 +101,8 @@ type_keyword! {
         Int32 => "int32",
         /// `uint32`
         Uint32 => "uint32",
-        /// `unknown`: a custom scalar the resolver didn't map.
+        /// `unknown`: a custom scalar the resolver didn't map, or (for a schema
+        /// that was not validated) a type the schema doesn't define.
         Unknown => "unknown",
     }
 }
@@ -139,7 +140,8 @@ type_keyword! {
 /// Metadata on a full-form definition.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct JtdMetadata {
-    /// The GraphQL type name, on object, input object and enum definitions.
+    /// The GraphQL type name, on object, input object, interface, union and
+    /// enum definitions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// `true` on the query, mutation and subscription root types.
@@ -149,7 +151,8 @@ pub struct JtdMetadata {
         skip_serializing_if = "Option::is_none"
     )]
     pub root_element: Option<bool>,
-    /// `true` on fields of the GraphQL `ID` scalar.
+    /// `true` on the innermost level of a field or argument of the GraphQL
+    /// `ID` scalar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<bool>,
     /// `true` on interface definitions.
@@ -194,7 +197,9 @@ pub struct Jtd {
     /// `nullable`
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nullable: Option<bool>,
-    /// `values`
+    /// `values`: the value definition of a map. GraphQL has no map type, so
+    /// the generator never writes it; it is kept so documents written by
+    /// other tools against `IJtd` (de)serialise without loss.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<Box<Jtd>>,
     /// `discriminator`: `__typename` on union definitions.
@@ -220,7 +225,9 @@ pub struct RootMetadata {
     /// Name of the subscription root type, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription: Option<String>,
-    /// Anything else.
+    /// Anything else. The schema generators leave it empty; callers of
+    /// `generate_jtd_from_types` / `generate_jtd_min_from_types` can put
+    /// their own root metadata here.
     #[serde(flatten)]
     pub extra: IndexMap<String, Value>,
 }
@@ -288,7 +295,8 @@ pub struct JtdMin {
     /// `rq`: `true` when non-null (the opposite of `nullable`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rq: Option<bool>,
-    /// `v`: values.
+    /// `v`: values (a map's value definition). Never written by the
+    /// generator (GraphQL has no map type); kept for `IJtdMin` parity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub v: Option<Box<JtdMin>>,
     /// `d`: discriminator (`__typename` on union definitions).

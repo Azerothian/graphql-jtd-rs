@@ -8,7 +8,8 @@ use crate::context::{
     CurrentObject, Target,
 };
 use crate::{
-    JtdMin, JtdMinDict, JtdMinMetadata, JtdMinOptions, JtdMinRoot, JtdMinType, RootMetadata,
+    check_names, Error, JtdMin, JtdMinDict, JtdMinMetadata, JtdMinOptions, JtdMinRoot, JtdMinType,
+    RootMetadata,
 };
 
 /// The definition of a field's innermost named type.
@@ -72,14 +73,19 @@ fn wrap(ty: &Type, named: &JtdMin) -> JtdMin {
     def
 }
 
+/// Builds a field's or argument's definition: the named type's definition,
+/// wrapped for lists and nullability, with the field's mapped arguments,
+/// then post-processed.
 fn create_type(
     field_type: &Type,
     name: &str,
+    arguments: Option<JtdMinDict>,
     current: &CurrentObject<'_>,
     options: &JtdMinOptions<'_>,
 ) -> JtdMin {
     let named = named_def(field_type, name, current, options);
     let mut type_def = wrap(field_type, &named);
+    type_def.args = arguments;
     if let Some(post) = &options.scalar_post_processor {
         let inner = Type::Named(field_type.inner_named_type().clone());
         let is_scalar = matches!(target(current.schema, field_type), Target::Scalar(_));
@@ -97,7 +103,10 @@ fn leaf(t: JtdMinType) -> JtdMin {
     }
 }
 
-/// Maps a field's arguments; `None` when there are none (`createArguments`).
+/// Maps a field's arguments, each post-processed; `None` when there are
+/// none (`createArguments`). `current` is the object that holds the field;
+/// set its [`CurrentObject::field`] to the field's name so the
+/// post-processor can tell arguments from fields.
 pub fn create_arguments(
     args: &[Node<InputValueDefinition>],
     current: &CurrentObject<'_>,
@@ -111,7 +120,7 @@ pub fn create_arguments(
             .map(|a| {
                 (
                     a.name.to_string(),
-                    create_type(&a.ty, &a.name, current, options),
+                    create_type(&a.ty, &a.name, None, current, options),
                 )
             })
             .collect(),
@@ -130,6 +139,7 @@ fn object_mapper(
         name,
         definition: ty,
         schema,
+        field: None,
     };
     let mut props = JtdMinDict::new();
     let fields = match ty {
@@ -139,8 +149,12 @@ fn object_mapper(
     };
     if let Some(fields) = fields {
         for (field_name, field) in fields {
-            let mut type_def = create_type(&field.ty, field_name, &current, options);
-            type_def.args = create_arguments(&field.arguments, &current, options);
+            let field_scope = CurrentObject {
+                field: Some(field_name.as_str()),
+                ..current
+            };
+            let arguments = create_arguments(&field.arguments, &field_scope, options);
+            let type_def = create_type(&field.ty, field_name, arguments, &current, options);
             props.insert(field_name.to_string(), type_def);
         }
     }
@@ -148,7 +162,7 @@ fn object_mapper(
         for (field_name, field) in &obj.fields {
             props.insert(
                 field_name.to_string(),
-                create_type(&field.ty, field_name, &current, options),
+                create_type(&field.ty, field_name, None, &current, options),
             );
         }
     }
@@ -220,9 +234,26 @@ pub fn create_types(schema: &Schema, options: &JtdMinOptions<'_>) -> Vec<JtdMin>
     out
 }
 
-/// Puts root types in `p` and everything else in `def`, keyed by `md.n`
-/// (`generateJTDMinFromTypes`).
-pub fn generate_jtd_min_from_types(types: Vec<JtdMin>, metadata: RootMetadata) -> JtdMinRoot {
+/// Puts root types in `p` and everything else in `def`, keyed by `md.n`,
+/// in list order (`generateJTDMinFromTypes`).
+///
+/// Every definition must have an `md.n`, and no two may share one:
+/// otherwise this returns [`Error::Unnamed`] or [`Error::DuplicateName`]
+/// instead of dropping or overwriting a definition.
+pub fn generate_jtd_min_from_types(
+    types: Vec<JtdMin>,
+    metadata: RootMetadata,
+) -> Result<JtdMinRoot, Error> {
+    check_names(
+        types
+            .iter()
+            .map(|t| t.md.as_ref().and_then(|md| md.n.as_deref())),
+    )?;
+    Ok(assemble(types, metadata))
+}
+
+/// Places definitions whose names are known to be present and unique.
+fn assemble(types: Vec<JtdMin>, metadata: RootMetadata) -> JtdMinRoot {
     let mut root = JtdMinRoot {
         md: metadata,
         ..Default::default()
@@ -241,5 +272,6 @@ pub fn generate_jtd_min_from_types(types: Vec<JtdMin>, metadata: RootMetadata) -
 
 /// Generates the minified document for a schema (`generateJDTMinFromSchema`).
 pub fn generate_jtd_min_from_schema(schema: &Schema, options: &JtdMinOptions<'_>) -> JtdMinRoot {
-    generate_jtd_min_from_types(create_types(schema, options), root_names(schema))
+    // Type names are unique in a schema, so nothing is dropped or overwritten.
+    assemble(create_types(schema, options), root_names(schema))
 }

@@ -47,18 +47,33 @@ If you already have an `apollo_compiler::Schema` (re-exported as
 |-----------------------------------------------------|------------------------------------------------------|
 | `generateJDTFromSchema(schema, options)`            | `generate_jtd_from_schema(&schema, &JtdOptions)`     |
 | `generateJDTMinFromSchema(schema, options)`         | `generate_jtd_min_from_schema(&schema, &JtdMinOptions)` |
-| `generateJTDFromTypes(types, metadata)`             | `generate_jtd_from_types(types, RootMetadata)`       |
-| `generateJTDMinFromTypes(types, metadata)`          | `generate_jtd_min_from_types(types, RootMetadata)`   |
+| `generateJTDFromTypes(types, metadata)`             | `generate_jtd_from_types(types, RootMetadata)` → `Result` |
+| `generateJTDMinFromTypes(types, metadata)`          | `generate_jtd_min_from_types(types, RootMetadata)` → `Result` |
 | `createTypes`, `createArguments`                    | `full::create_types`, `full::create_arguments` (and `min::…`) |
 | `IJtd`, `IJtdRoot`, `JtdType`                       | `Jtd`, `JtdRoot`, `JtdType`                          |
 | `IJtdMin`, `IJtdMinRoot`, `JtdMinType`              | `JtdMin`, `JtdMinRoot`, `JtdMinType`                 |
 | `options.customScalarResolver(name, type, obj)`     | `.custom_scalar_resolver(\|name, ty, obj\| …)` → `Option<JtdType>` |
 | `options.scalarPostProcessor(def, name, type, obj, isScalar)` | `.scalar_post_processor(\|def, name, ty, obj, is_scalar\| …)`: change `def` in place and return `None`, or return `Some(new)` |
-| `currentObject.type` / `.data`                      | `obj.kind.type_tag()` / `obj.definition`, plus `obj.name` and `obj.schema` (`kind` can also be `Interface`) |
+| `currentObject.type` / `.data`                      | `obj.kind.type_tag()` / `obj.definition`, plus `obj.name`, `obj.schema` and `obj.field` (`kind` can also be `Interface`) |
 
 `ty` is the field's innermost named type (`apollo_compiler::schema::Type`, with
 every non-null and list wrapper removed). The post-processor runs once per field
-or argument, on its outermost definition.
+or argument, on its outermost definition, and its result is final:
+
+- a field's arguments are post-processed first, and the field's definition it
+  receives already holds them in `arguments` / `args`, so it can change or
+  remove them (a replacement it returns is used as it is);
+- while an argument is post-processed, `obj.field` names the field it belongs
+  to; for a field it is `None`;
+- in the full form the field goes in `optionalProperties` when the final
+  `nullable` is `true`, otherwise in `properties`.
+
+SDL is validated (`parse_schema`, `validate_schema`): an undefined type, an
+object type with no fields, an input type used as an output, and so on, are an
+`Error::Invalid` carrying apollo-compiler's diagnostics with source locations.
+Like graphql-js `buildSchema`, a schema with no query type is accepted.
+`generate_*_from_types` returns `Error::DuplicateName` / `Error::Unnamed`
+rather than overwriting or dropping a definition.
 
 The TypeScript library logs errors with `debug` (`graphql-jtd:error`). This crate
 logs the same messages through `tracing` at error level, with target `graphql_jtd`.
@@ -111,7 +126,14 @@ Both this crate and the TypeScript library 4.0.0 fixed these 3.x bugs:
 Differences from the TypeScript library:
 
 - Input is SDL (or an `apollo_compiler::Schema`), not a code-first graphql-js
-  schema. Like `buildSchema`, a schema with no query type is accepted.
+  schema. SDL is validated; like `buildSchema`, a schema with no query type is
+  accepted.
+- The post-processor sees a field's arguments and has the last word on them
+  (the TypeScript library attaches them after it runs, overwriting any it
+  set). Without a post-processor that touches `arguments` the output is the
+  same.
+- `generate_*_from_types` reports duplicate and missing names instead of
+  keeping the last definition of a name and skipping unnamed ones.
 
 ## Tests
 
@@ -125,7 +147,9 @@ review the diff.
 
 `scripts/check-against-ts/run.sh [git ref | local checkout]` runs the TypeScript
 library over the same schemas with the same options and checks it gives the
-same JSON (needs git, node and npx).
+same JSON. It needs git, node, npx and network access (it clones the TypeScript
+repository unless given a checkout, and installs it with pnpm), so CI does not
+run it: run it by hand after a change to the mapping.
 
 ## License
 
