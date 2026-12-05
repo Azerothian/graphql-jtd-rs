@@ -1,0 +1,31 @@
+type PageInfo {
+  hasNextPage: Boolean
+  hasPreviousPage: Boolean
+  startCursor: String
+  endCursor: String
+}
+
+
+type Parent {
+  id: ID
+  children: ChildEdge
+}
+
+type ChildEdge {
+  edges: [ChildNode]
+  pageInfo: PageInfo
+}
+type ChildNode {
+  node: Child
+}
+type Child {
+  id: ID
+  parent: Parent
+  parentId: ID
+}
+type Models {
+  children: [ChildEdge]
+}
+type Query {
+  models: Models
+}

@@ -1,0 +1,77 @@
+"""Root types with custom names, declared after the types they use."""
+schema {
+  query: RootQuery
+  mutation: RootMutation
+  subscription: RootSubscription
+}
+
+directive @tag(name: String!, filter: TagFilter) on FIELD_DEFINITION
+
+input TagFilter {
+  level: Level
+}
+
+type Unreferenced {
+  value: Float!
+}
+
+interface Node {
+  id: ID!
+}
+
+union SearchResult = User | Post
+
+scalar DateTime
+
+enum Level {
+  LOW
+  HIGH
+}
+
+type User implements Node {
+  id: ID!
+  name: String! @tag(name: "pii")
+  posts(first: Int = 10, after: String, filter: PostFilter): [Post!]!
+  matrix: [[Int]]
+  nickNames: [String!]
+  tags: [String]!
+  node: Node
+  createdAt: DateTime!
+}
+
+type Post implements Node {
+  id: ID!
+  title: String
+  author: User!
+  level: Level
+}
+
+input PostFilter {
+  levels: [Level!]
+  author: UserFilter
+  since: DateTime
+}
+
+input UserFilter {
+  ids: [ID]
+  nested: PostFilter
+}
+
+type RootQuery {
+  me: User
+  node(id: ID!): Node
+  search(text: String!, limit: Int): [SearchResult]
+  noArgs: Boolean!
+}
+
+type RootMutation {
+  updateUser(id: ID!, name: String): User
+}
+
+type RootSubscription {
+  postAdded: Post!
+}
+
+extend type Post {
+  views: Int!
+}

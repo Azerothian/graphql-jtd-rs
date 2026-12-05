@@ -1,0 +1,11 @@
+input ChildInput {
+  parentId: ID!
+}
+type Child {
+  id: ID
+  parentId: ID!
+}
+
+type Mutation {
+  crateChild(input: ChildInput): Child
+}

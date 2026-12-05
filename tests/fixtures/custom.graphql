@@ -1,0 +1,7 @@
+scalar GQLTDate
+
+type Query {
+  hello: String
+  date: GQLTDate
+  id: ID
+}

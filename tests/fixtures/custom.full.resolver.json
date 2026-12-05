@@ -1,0 +1,1 @@
+{"metadata":{"query":"Query"},"definitions":{},"optionalProperties":{"Query":{"metadata":{"name":"Query","rootElement":true},"properties":{},"optionalProperties":{"hello":{"type":"string","nullable":true},"date":{"type":"timestamp","nullable":true},"id":{"type":"string","metadata":{"id":true},"nullable":true}}}}}
